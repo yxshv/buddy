@@ -55,6 +55,8 @@ final class Listener {
     private var captureBegan: CFTimeInterval = 0
     private var speechTime: Double = 0
     private var lastSpeech: CFTimeInterval = 0
+    /// The recognizer has turned the capture into words: proof of speech even when it was too quiet for the level check.
+    private var heardWords = false
     private var noiseFloor: Float = 0.25
     private var lastSegmentCount = 0
 
@@ -214,7 +216,7 @@ final class Listener {
     /// End a locked capture now and deliver what was said.
     func finishNow() {
         guard capturing else { held = false; return }
-        finishCapture(spoke: speechTime > 0.25 || !commandText.isEmpty)
+        finishCapture(spoke: speechTime > 0.25 || heardWords || !commandText.isEmpty)
     }
 
     // MARK: Audio
@@ -304,7 +306,12 @@ final class Listener {
 
         if capturing {
             let words = segments.dropFirst(commandFirstSegment).map(\.substring)
-            commandText = Self.stripWakePhrase(words.joined(separator: " "))
+            let text = Self.stripWakePhrase(words.joined(separator: " "))
+            if !text.isEmpty && text != commandText {
+                heardWords = true
+                lastSpeech = CACurrentMediaTime() // still talking, however softly
+            }
+            commandText = text
             onPartial?(commandText)
             return
         }
@@ -338,6 +345,7 @@ final class Listener {
         commandText = ""
         captureBegan = CACurrentMediaTime()
         speechTime = 0
+        heardWords = false
         lastSpeech = captureBegan
     }
 
@@ -357,7 +365,9 @@ final class Listener {
             speechTime += seconds
             lastSpeech = now
         }
-        let spoke = speechTime > 0.25
+        // Loudness alone misses soft or distant speech (the threshold is absolute), so words the
+        // recognizer heard count too; otherwise a real question was dropped as silence.
+        let spoke = speechTime > 0.25 || heardWords
         if held {
             if elapsed > 180 { finishCapture(spoke: spoke || !commandText.isEmpty) } // safety limit, ~3 minutes
             return
